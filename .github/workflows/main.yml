@@ -1,0 +1,193 @@
+# OG-300X - CI en UN SOLO archivo (sin workflows reutilizables).
+#  - Windows : VST3 (.vst3 = DLL)
+#  - macOS   : VST3 + AU universales (arm64 + Intel). GitHub tiene poca capacidad de macOS, por eso hay una
+#              cadena de runners: si macos-15 no se consigue, prueba macos-15-intel y luego macos-26.
+#  - Linux   : VST3 + tests del motor + render de la interfaz
+#  - Release : al subir un tag vX.Y.Z se publica con lo que haya compilado (Windows siempre, macOS si hubo runner)
+# Ejecución manual: Actions > "Build OG-300X" > Run workflow  (marca "only_macos" para relanzar solo macOS).
+name: Build OG-300X
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      only_macos:
+        description: "Compilar solo macOS (omite Windows y Linux)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows (VST3)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.only_macos) }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compilar
+        run: cmake --build build --config Release --target OG300X_VST3 --parallel 4
+
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "build/OG300X_artefacts/Release/VST3/OG-300X.vst3" -DestinationPath dist/OG-300X-Windows-VST3.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OG-300X-Windows-VST3
+          path: dist/OG-300X-Windows-VST3.zip
+
+  macos-a:
+    name: macOS 15 (arm64)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar (binario universal arm64 + x86_64)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Compilar VST3 y AU
+        run: cmake --build build --config Release --target OG300X_VST3 OG300X_AU --parallel 4
+
+      - name: Firmar (ad-hoc) y empaquetar
+        run: |
+          A=build/OG300X_artefacts/Release
+          codesign --force --deep -s - "$A/VST3/OG-300X.vst3"
+          codesign --force --deep -s - "$A/AU/OG-300X.component"
+          echo "Arquitecturas: $(lipo -archs "$A/VST3/OG-300X.vst3/Contents/MacOS/OG-300X")"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$A/VST3/OG-300X.vst3"    dist/OG-300X-macOS-VST3.zip
+          ditto -c -k --sequesterRsrc --keepParent "$A/AU/OG-300X.component" dist/OG-300X-macOS-AU.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OG-300X-macOS
+          path: dist/*.zip
+
+  macos-b:
+    name: macOS 15 (Intel) - respaldo
+    needs: [ macos-a ]
+    if: ${{ !cancelled() && needs.macos-a.result != 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar (binario universal arm64 + x86_64)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Compilar VST3 y AU
+        run: cmake --build build --config Release --target OG300X_VST3 OG300X_AU --parallel 4
+
+      - name: Firmar (ad-hoc) y empaquetar
+        run: |
+          A=build/OG300X_artefacts/Release
+          codesign --force --deep -s - "$A/VST3/OG-300X.vst3"
+          codesign --force --deep -s - "$A/AU/OG-300X.component"
+          echo "Arquitecturas: $(lipo -archs "$A/VST3/OG-300X.vst3/Contents/MacOS/OG-300X")"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$A/VST3/OG-300X.vst3"    dist/OG-300X-macOS-VST3.zip
+          ditto -c -k --sequesterRsrc --keepParent "$A/AU/OG-300X.component" dist/OG-300X-macOS-AU.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OG-300X-macOS
+          path: dist/*.zip
+
+  macos-c:
+    name: macOS 26 (arm64) - respaldo
+    needs: [ macos-a, macos-b ]
+    if: ${{ !cancelled() && needs.macos-a.result != 'success' && needs.macos-b.result != 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar (binario universal arm64 + x86_64)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Compilar VST3 y AU
+        run: cmake --build build --config Release --target OG300X_VST3 OG300X_AU --parallel 4
+
+      - name: Firmar (ad-hoc) y empaquetar
+        run: |
+          A=build/OG300X_artefacts/Release
+          codesign --force --deep -s - "$A/VST3/OG-300X.vst3"
+          codesign --force --deep -s - "$A/AU/OG-300X.component"
+          echo "Arquitecturas: $(lipo -archs "$A/VST3/OG-300X.vst3/Contents/MacOS/OG-300X")"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$A/VST3/OG-300X.vst3"    dist/OG-300X-macOS-VST3.zip
+          ditto -c -k --sequesterRsrc --keepParent "$A/AU/OG-300X.component" dist/OG-300X-macOS-AU.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OG-300X-macOS
+          path: dist/*.zip
+
+  linux:
+    name: Linux (VST3) + tests + preview
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.only_macos) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev \
+            libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl-dev
+
+      - name: Configurar
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DOG_BUILD_TOOLS=ON
+
+      - name: Compilar
+        run: cmake --build build --target OG300X_VST3 OG300XEngineTest OG300XPreview --parallel 4
+
+      - name: Test del motor (tracking, silencios, fase, robustez, CPU)
+        run: ./build/OG300XEngineTest_artefacts/Release/OG300XEngineTest
+
+      - name: Render de la interfaz
+        run: |
+          mkdir -p docs
+          xvfb-run -a ./build/OG300XPreview_artefacts/Release/OG300XPreview docs/preview.png 2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OG-300X-Linux-VST3-and-preview
+          path: |
+            build/OG300X_artefacts/Release/VST3/
+            docs/preview.png
+
+  release:
+    name: Publicar release
+    needs: [ windows, macos-a, macos-b, macos-c ]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: OG-300X-*
+          merge-multiple: true
+
+      - name: Resumen
+        run: |
+          ls -la dist
+          ls dist/*macOS* > /dev/null 2>&1 || echo "::warning::Release sin macOS (GitHub no asigno runner). Relanza el workflow con only_macos y sube los zips al release."
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
